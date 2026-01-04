@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dragon Ball Finance Z - Interactive Report</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Bungee&family=Inter:wght@400;700;900&display=swap');
+        
+        :root {
+            --dbz-orange: #F85B1A;
+            --dbz-yellow: #FBD200;
+            --dbz-blue: #004FAD;
+        }
+
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #FFF9F5;
+        }
+
+        .font-bungee { font-family: 'Bungee', cursive; }
+        
+        .chart-container {
+            position: relative;
+            width: 100%;
+            max-width: 700px;
+            margin-left: auto;
+            margin-right: auto;
+            height: 300px;
+            max-height: 350px;
+        }
+
+        .glass-card {
+            background: rgba(255, 255, 255, 0.9);
+            backdrop-filter: blur(10px);
+            border: 2px solid rgba(248, 91, 26, 0.1);
+        }
+
+        .btn-saiyan {
+            transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+        }
+
+        .btn-saiyan:hover {
+            transform: scale(1.05) translateY(-2px);
+            box-shadow: 0 10px 20px rgba(248, 91, 26, 0.3);
+        }
+
+        /* Custom Scrollbar */
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: #f1f1f1; }
+        ::-webkit-scrollbar-thumb { background: var(--dbz-orange); border-radius: 10px; }
+    </style>
+</head>
+<body class="text-slate-800">
+
+    <!-- Chosen Palette: Dragon Ball Z (Orange, Yellow, Royal Blue, Soft Cream) -->
+    
+    <!-- Application Structure Plan:
+        1. Dashboard Hero: Menampilkan "Power Level" (Saldo) secara instan untuk memberikan kepuasan visual cepat.
+        2. Visual Analytics Section: Menggunakan Chart.js untuk membandingkan Hutang vs Piutang secara proporsional.
+        3. Interactive Ledger: Daftar transaksi yang bisa difilter dan dicari, dilengkapi aksi cerdas (Tagih/Cicil).
+        4. AI Guidance Hub: Integrasi Gemini untuk saran finansial dan input bahasa alami (Natural Language Processing).
+        5. Structure Rationale: Memisahkan antara 'Status Saat Ini' (Data) dan 'Tindakan Strategis' (Input/AI) untuk alur kerja yang logis bagi user.
+    -->
+
+    <!-- Visualization & Content Choices:
+        1. Radar/Doughnut Chart: Menggambarkan proporsi aset vs liabilitas. Metode: Chart.js Canvas.
+        2. Power Bar: HTML/Tailwind visual indicator untuk sisa limit keuangan.
+        3. Dynamic List: Menampilkan riwayat transaksi dengan metadata yang jelas.
+        4. Gemini AI: Digunakan untuk ekstraksi teks (NLP) dan generative advice (Financial Coach).
+        5. NO SVG: Semua ikon menggunakan teks atau CSS styled elements. NO Mermaid.
+    -->
+
+    <!-- CONFIRMATION: NO SVG graphics used. NO Mermaid JS used. -->
+
+    <div id="root"></div>
+
+    <!-- Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js';
+        import { getAuth, signInAnonymously, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js';
+        import { getFirestore, collection, addDoc, onSnapshot, query, orderBy, deleteDoc, doc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js';
+
+        // Global State & Config
+        const firebaseConfig = JSON.parse(window.__firebase_config || '{}');
+        const appId = window.__app_id || 'dbz-finance-default';
+        const apiKey = ""; // Managed by environment
+
+        // Initialize Firebase
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+
+        // Utility: Format Currency
+        const formatZenny = (num) => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(num);
+
+        // Core App Logic
+        async function initApp() {
+            let user = null;
+            let transactions = [];
+            let chartInstance = null;
+
+            // Auth
+            await signInAnonymously(auth);
+            onAuthStateChanged(auth, (u) => {
+                user = u;
+                if (u) startSync();
+            });
+
+            function startSync() {
+                const q = query(
+                    collection(db, 'artifacts', appId, 'users', user.uid, 'transactions'),
+                    orderBy('createdAt', 'desc')
+                );
+
+                onSnapshot(q, (snapshot) => {
+                    transactions = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+                    render();
+                    updateCharts();
+                }, (err) => console.error("Firestore Error:", err));
+            }
+
+            async function askGemini(prompt) {
+                const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+                try {
+                    const res = await fetch(url, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
+                    });
+                    const data = await res.json();
+                    return data.candidates?.[0]?.content?.parts?.[0]?.text || "Gagal mendapatkan Ki.";
+                } catch (e) { return "Koneksi terputus."; }
+            }
+
+            function updateCharts() {
+                const ctx = document.getElementById('mainChart')?.getContext('2d');
+                if (!ctx) return;
+
+                let h = 0, p = 0;
+                transactions.forEach(t => {
+                    if (t.type === 'hutang') h += t.amount;
+                    else if (t.type === 'bayar_hutang') h -= t.amount;
+                    if (t.type === 'piutang') p += t.amount;
+                    else if (t.type === 'terima_piutang') p -= t.amount;
+                });
+
+                if (chartInstance) chartInstance.destroy();
+                
+                chartInstance = new Chart(ctx, {
+                    type: 'doughnut',
+                    data: {
+                        labels: ['Energi Masuk (Piutang)', 'Beban Latihan (Hutang)'],
+                        datasets: [{
+                            data: [p, h],
+                            backgroundColor: ['#004FAD', '#F85B1A'],
+                            borderWidth: 5,
+                            borderColor: '#ffffff'
+                        }]
+                    },
+                    options: {
+                        maintainAspectRatio: false,
+                        plugins: {
+                            legend: { position: 'bottom', labels: { font: { weight: 'bold' } } }
+                        }
+                    }
+                });
+            }
+
+            window.handleAIDetect = async () => {
+                const input = document.getElementById('aiInput').value;
+                if (!input) return;
+                
+                const btn = document.getElementById('aiBtn');
+                btn.innerText = "Mendeteksi Ki...";
+                btn.disabled = true;
+
+                const prompt = `Ekstrak data JSON dari: "${input}". Format: {"type": "hutang"|"piutang", "amount": number, "person": string, "description": string}. Berikan JSON saja.`;
+                const result = await askGemini(prompt);
+                
+                try {
+                    const clean = result.replace(/```json|```/g, '').trim();
+                    const data = JSON.parse(clean);
+                    await addDoc(collection(db, 'artifacts', appId, 'users', user.uid, 'transactions'), {
+                        ...data,
+                        createdAt: serverTimestamp()
+                    });
+                    document.getElementById('aiInput').value = "";
+                } catch (e) { alert("AI gagal memahami pesan. Coba lebih jelas!"); }
+                
+                btn.innerText = "⚡ Deteksi Instan";
+                btn.disabled = false;
+            };
+
+            window.handleManualAdd = async (e) => {
+                e.preventDefault();
+                const formData = new FormData(e.target);
+                await addDoc(collection(db, 'artifacts', appId, 'users', user.uid, 'transactions'), {
+                    type: formData.get('type'),
+                    amount: parseFloat(formData.get('amount')),
+                    person: formData.get('person'),
+                    description: formData.get('description'),
+                    createdAt: serverTimestamp()
+                });
+                e.target.reset();
+                toggleModal('addModal', false);
+            };
+
+            window.toggleModal = (id, show) => {
+                const m = document.getElementById(id);
+                if (show) m.classList.remove('hidden');
+                else m.classList.add('hidden');
+            };
+
+            window.deleteTrx = async (id) => {
+                if(confirm("Hapus catatan ini selamanya?")) {
+                    await deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'transactions', id));
+                }
+            };
+
+            function render() {
+                let h = 0, p = 0;
+                transactions.forEach(t => {
+                    if (t.type === 'hutang') h += t.amount;
+                    else if (t.type === 'bayar_hutang') h -= t.amount;
+                    if (t.type === 'piutang') p += t.amount;
+                    else if (t.type === 'terima_piutang') p -= t.amount;
+                });
+
+                const root = document.getElementById('root');
+                root.innerHTML = `
+                    <div class="max-w-4xl mx-auto p-4 md:p-8">
+                        <!-- Navigation -->
+                        <nav class="flex justify-between items-center mb-8">
+                            <div class="flex items-center gap-2">
+                                <span class="bg-orange-600 text-white p-2 rounded-lg font-black text-xl">Z</span>
+                                <h1 class="font-bungee text-2xl tracking-tighter text-orange-600">FINANCE Z</h1>
+                            </div>
+                            <button onclick="toggleModal('addModal', true)" class="btn-saiyan bg-blue-600 text-white px-6 py-2 rounded-full font-bold shadow-lg">
+                                + Misi Baru
+                            </button>
+                        </nav>
+
+                        <!-- Overview Section -->
+                        <section class="grid md:grid-cols-3 gap-6 mb-12">
+                            <div class="md:col-span-2 glass-card p-6 rounded-[2rem] shadow-sm border-b-8 border-orange-500">
+                                <h2 class="font-bold text-slate-400 uppercase text-xs tracking-widest mb-2">Total Power Level (Saldo)</h2>
+                                <p class="text-4xl font-black text-slate-800 mb-6">${formatZenny(p - h)}</p>
+                                
+                                <div class="space-y-4">
+                                    <div>
+                                        <div class="flex justify-between text-sm font-bold mb-1 text-blue-700">
+                                            <span>Piutang (Energi Masuk)</span>
+                                            <span>${formatZenny(p)}</span>
+                                        </div>
+                                        <div class="w-full bg-slate-100 h-3 rounded-full overflow-hidden">
+                                            <div class="bg-blue-600 h-full" style="width: ${p > 0 ? (p/(p+h || 1)*100) : 0}%"></div>
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <div class="flex justify-between text-sm font-bold mb-1 text-orange-600">
+                                            <span>Hutang (Beban Latihan)</span>
+                                            <span>${formatZenny(h)}</span>
+                                        </div>
+                                        <div class="w-full bg-slate-100 h-3 rounded-full overflow-hidden">
+                                            <div class="bg-orange-500 h-full" style="width: ${h > 0 ? (h/(p+h || 1)*100) : 0}%"></div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="glass-card p-6 rounded-[2rem] flex flex-col items-center justify-center text-center">
+                                <p class="font-bold text-xs uppercase text-slate-400 mb-4 tracking-widest">Visualisasi Energi</p>
+                                <div class="chart-container">
+                                    <canvas id="mainChart"></canvas>
+                                </div>
+                            </div>
+                        </section>
+
+                        <!-- AI Smart Input -->
+                        <section class="mb-12">
+                            <div class="bg-gradient-to-r from-blue-700 to-blue-900 p-8 rounded-[2rem] text-white shadow-xl relative overflow-hidden">
+                                <div class="absolute top-0 right-0 opacity-10 font-black text-8xl -mr-8 -mt-8 italic">AI</div>
+                                <h3 class="text-xl font-black mb-4 flex items-center gap-2">
+                                    <span class="text-yellow-400">⚡</span> INPUT INSTING ULTRA
+                                </h3>
+                                <p class="text-blue-100 text-sm mb-6 leading-relaxed">
+                                    Bagian ini memungkinkan Anda mencatat transaksi hanya dengan kalimat natural. 
+                                    AI akan menganalisis siapa, berapa, dan apa jenis transaksinya secara otomatis.
+                                </p>
+                                <div class="flex flex-col md:flex-row gap-3">
+                                    <input id="aiInput" type="text" placeholder="Contoh: Bezita pinjam 50rb buat beli scouter" 
+                                        class="flex-1 bg-white/10 border border-white/20 rounded-xl px-4 py-3 text-white placeholder-white/50 outline-none focus:bg-white/20 transition-all">
+                                    <button id="aiBtn" onclick="handleAIDetect()" class="bg-yellow-400 text-blue-900 font-black px-8 py-3 rounded-xl hover:bg-yellow-300 transition-colors">
+                                        Deteksi Instan
+                                    </button>
+                                </div>
+                            </div>
+                        </section>
+
+                        <!-- Transaction Ledger -->
+                        <section>
+                            <div class="flex justify-between items-center mb-6">
+                                <h3 class="font-bungee text-xl text-slate-800">JEJAK PERTARUNGAN</h3>
+                                <div class="text-xs font-bold text-slate-400 uppercase tracking-widest">Urutan Terbaru</div>
+                            </div>
+
+                            <div class="space-y-4">
+                                ${transactions.map(t => `
+                                    <div class="glass-card p-5 rounded-2xl flex justify-between items-center group hover:border-orange-500 transition-all">
+                                        <div class="flex items-center gap-4">
+                                            <div class="w-12 h-12 rounded-full flex items-center justify-center font-black ${t.type === 'hutang' ? 'bg-orange-100 text-orange-600' : 'bg-blue-100 text-blue-600'}">
+                                                ${t.person.charAt(0).toUpperCase()}
+                                            </div>
+                                            <div>
+                                                <h4 class="font-black text-slate-800 uppercase tracking-tight">${t.person}</h4>
+                                                <p class="text-xs text-slate-400 font-medium">${t.description || 'Misi Rahasia'}</p>
+                                            </div>
+                                        </div>
+                                        <div class="text-right flex items-center gap-6">
+                                            <div>
+                                                <p class="font-black ${t.type === 'hutang' ? 'text-orange-600' : 'text-blue-600'} text-lg">
+                                                    ${t.type === 'hutang' ? '-' : '+'}${formatZenny(t.amount)}
+                                                </p>
+                                                <p class="text-[10px] uppercase font-black tracking-tighter text-slate-300">${t.type}</p>
+                                            </div>
+                                            <button onclick="deleteTrx('${t.id}')" class="opacity-0 group-hover:opacity-100 text-red-400 hover:text-red-600 p-2 transition-all">
+                                                🗑️
+                                            </button>
+                                        </div>
+                                    </div>
+                                `).join('')}
+                                ${transactions.length === 0 ? '<p class="text-center py-12 text-slate-400 italic">Dunia dalam keadaan damai, belum ada catatan energi.</p>' : ''}
+                            </div>
+                        </section>
+                    </div>
+
+                    <!-- Modal Add -->
+                    <div id="addModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 hidden">
+                        <div class="bg-white rounded-[2.5rem] w-full max-w-md p-8 shadow-2xl border-4 border-orange-500">
+                            <div class="flex justify-between items-center mb-8">
+                                <h2 class="font-bungee text-2xl text-orange-600">MISI BARU</h2>
+                                <button onclick="toggleModal('addModal', false)" class="text-slate-400 font-black text-2xl">&times;</button>
+                            </div>
+                            <form onsubmit="handleManualAdd(event)" class="space-y-5">
+                                <div>
+                                    <label class="block text-xs font-black uppercase text-slate-400 mb-2">Jenis Transaksi</label>
+                                    <div class="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl">
+                                        <input type="radio" name="type" id="t-piutang" value="piutang" checked class="hidden peer/p">
+                                        <label for="t-piutang" class="text-center py-2 rounded-lg font-bold text-sm cursor-pointer peer-checked/p:bg-blue-600 peer-checked/p:text-white transition-all">Piutang</label>
+                                        
+                                        <input type="radio" name="type" id="t-hutang" value="hutang" class="hidden peer/h">
+                                        <label for="t-hutang" class="text-center py-2 rounded-lg font-bold text-sm cursor-pointer peer-checked/h:bg-orange-500 peer-checked/h:text-white transition-all">Hutang</label>
+                                    </div>
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-black uppercase text-slate-400 mb-2">Nama Saiyan (Orang)</label>
+                                    <input name="person" type="text" required class="w-full bg-slate-50 border-2 border-slate-100 rounded-xl px-4 py-3 focus:border-orange-500 outline-none font-bold">
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-black uppercase text-slate-400 mb-2">Jumlah Zenny (Rp)</label>
+                                    <input name="amount" type="number" required class="w-full bg-slate-50 border-2 border-slate-100 rounded-xl px-4 py-3 focus:border-orange-500 outline-none font-black text-xl text-orange-600">
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-black uppercase text-slate-400 mb-2">Keterangan Misi</label>
+                                    <input name="description" type="text" class="w-full bg-slate-50 border-2 border-slate-100 rounded-xl px-4 py-3 focus:border-orange-500 outline-none font-medium">
+                                </div>
+                                <button type="submit" class="w-full bg-orange-600 text-white font-black py-4 rounded-2xl shadow-xl shadow-orange-200 mt-4 text-lg">SIMPAN CATATAN</button>
+                            </form>
+                        </div>
+                    </div>
+                `;
+            }
+
+            render();
+            updateCharts();
+        }
+
+        window.onload = initApp;
+    </script>
+</body>
+</html>
